@@ -28,6 +28,11 @@ TK_FILES = ("_tkinter.pyd", "tcl86t.dll", "tk86t.dll")
 
 
 def main():
+    try:  # консоль Windows на серверах GitHub не в UTF-8 — иначе русский текст роняет скрипт
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("zip", help="архив Windows-сборки (будет перезаписан)")
