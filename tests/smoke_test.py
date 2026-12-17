@@ -2,8 +2,8 @@
 """
 Проверка готовой сборки: запускается встроенным Python из папки runtime.
 
-    Windows:  runtime\\python.exe -E -s tests\\smoke_test.py <папка_сборки>\\app [--gui]
-    Linux:    runtime/bin/python3.12 -E -s tests/smoke_test.py <папка_сборки>/app [--gui]
+    Windows:  runtime\\python.exe -E -s tests\\smoke_test.py <папка_сборки>\\app [--gui | --gui-only]
+    Linux:    runtime/bin/python3.12 -E -s tests/smoke_test.py <папка_сборки>/app [--gui | --gui-only]
 
 Создаёт несколько «тяжёлых» PDF, сжимает их до лимита и проверяет:
 каждый результат не больше лимита, все страницы на месте, файлы открываются.
@@ -145,6 +145,10 @@ def gui_check():
 
 def main():
     print("PyMuPDF", pymupdf.VersionBind, "| Python", sys.version.split()[0], "|", sys.platform)
+    if "--gui-only" in sys.argv:
+        gui_check()
+        print("\nИТОГ:", "ВСЁ В ПОРЯДКЕ" if not failures else f"ОШИБОК: {len(failures)}")
+        sys.exit(1 if failures else 0)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         p1 = os.path.join(tmp, "scans.pdf")
         make_scans(p1, 12)
