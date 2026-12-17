@@ -108,13 +108,39 @@ def run_case(name, path, target_mb, split=False, min_parts=1):
           f"{time.time() - t0:.0f} с", flush=True)
 
 
+# Проверка окна — в отдельных процессах: если Tk упадёт «намертво» (без Python-ошибки),
+# мы увидим код завершения и стек вызовов (faulthandler), а не просто тишину.
+GUI_STEPS = [
+    ("Tk запускается",
+     "import tkinter as tk; r = tk.Tk(); r.update(); "
+     "print('Tk', r.tk.call('info', 'patchlevel')); r.destroy()"),
+    ("оформление ttk работает",
+     "import tkinter as tk; from tkinter import ttk; r = tk.Tk(); s = ttk.Style(r); "
+     "print('тема:', s.theme_use()); ttk.Button(r, text='x').pack(); "
+     "ttk.Spinbox(r).pack(); r.update(); r.destroy()"),
+    ("окно программы открывается",
+     "import sys; sys.path.insert(0, APP); import pdf_compressor as pc; "
+     "import tkinter as tk; r = tk.Tk(); a = pc.App(r, []); r.update(); "
+     "print('кнопка:', a.btn_go.winfo_exists()); r.destroy()"),
+]
+
+
 def gui_check():
-    import tkinter as tk
-    root = tk.Tk()
-    app = pc.App(root, [])
-    root.update()
-    check(app.btn_go.winfo_exists() == 1, "окно программы открывается")
-    root.destroy()
+    import subprocess
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    for title, code in GUI_STEPS:
+        code = f"APP = {APP!r}\n" + code.replace("; ", "\n")
+        try:
+            r = subprocess.run([sys.executable, "-s", "-X", "faulthandler", "-c", code],
+                               capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=120, env=env)
+            rc, out = r.returncode, (r.stdout + r.stderr).strip()
+        except subprocess.TimeoutExpired:
+            rc, out = "зависание (120 с)", ""
+        info = f"код {rc}" + (f" (0x{rc & 0xFFFFFFFF:08X})" if isinstance(rc, int) and rc else "")
+        check(rc == 0, f"{title}: {info}")
+        for line in out.splitlines()[-25:]:
+            print("       | " + line, flush=True)
 
 
 def main():
