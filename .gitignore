@@ -1,0 +1,6 @@
+# результаты сборки
+/_build/
+/dist/
+__pycache__/
+*.pyc
+*.tmp

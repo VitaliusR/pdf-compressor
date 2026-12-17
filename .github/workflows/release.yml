@@ -1,0 +1,142 @@
+# Сборка и публикация релиза.
+#  * push тега вида v1.2.3 (git push origin v1.2.3) -> сборка, проверка на Windows
+#    и Linux, создание релиза с архивами;
+#  * релиз, созданный вручную на сайте (Releases -> Draft a new release -> тег v1.2.3)
+#    -> то же самое, архивы добавятся в этот релиз;
+#  * ручной запуск (Actions -> build-and-release -> Run workflow) -> только сборка
+#    и проверка, архивы можно скачать на странице запуска (Artifacts).
+name: build-and-release
+
+on:
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Номер версии
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            v="${GITHUB_REF_NAME#v}"
+          else
+            v="0.0.0-dev.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Сборка
+        run: python packaging/build.py --version "${{ steps.ver.outputs.version }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/*Windows-x64.zip
+          compression-level: 0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: dist/*Linux-x64.tar.gz
+          compression-level: 0
+
+  test-windows:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: artifact
+      - name: Проверка сборки на настоящей Windows
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem artifact -Filter *.zip | Select-Object -First 1
+          Expand-Archive $zip.FullName -DestinationPath unpacked
+          $dir = (Get-ChildItem unpacked -Directory | Select-Object -First 1).FullName
+          if (-not (Test-Path "$dir\PDF-Compressor.exe")) { throw "нет PDF-Compressor.exe" }
+          & "$dir\runtime\python.exe" -E -s tests\smoke_test.py "$dir\app" --gui
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+  test-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+          path: artifact
+      - name: Распаковка
+        shell: bash
+        run: |
+          mkdir unpacked
+          tar -xzf artifact/*.tar.gz -C unpacked
+          echo "BUNDLE=$(ls -d unpacked/*/ | head -1)" >> "$GITHUB_ENV"
+      - name: Проверка на Ubuntu (с окном через Xvfb)
+        shell: bash
+        run: |
+          if ! command -v xvfb-run > /dev/null; then sudo apt-get update -q && sudo apt-get install -y -q xvfb; fi
+          xvfb-run -a "${BUNDLE}runtime/bin/python3.12" -E -s tests/smoke_test.py "${BUNDLE}app" --gui
+      - name: Проверка на старых дистрибутивах (AlmaLinux 8, Debian 11)
+        # только предупреждение: не блокирует релиз, если не удалось скачать образ
+        continue-on-error: true
+        shell: bash
+        run: |
+          for img in almalinux:8 debian:11; do
+            echo "::group::$img"
+            docker run --rm -v "$PWD:/w" -w /w "$img" \
+              "${BUNDLE}runtime/bin/python3.12" -E -s tests/smoke_test.py "${BUNDLE}app"
+            echo "::endgroup::"
+          done
+      - name: Запуск через pdf-compressor.sh
+        shell: bash
+        run: |
+          "${BUNDLE}pdf-compressor.sh" --cli --help > /dev/null
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [build, test-windows, test-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifact
+          merge-multiple: true
+      - name: Публикация релиза
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          cd artifact
+          sha256sum -- *.zip *.tar.gz > SHA256SUMS.txt
+          cd ..
+          sed "s/@VERSION@/${VERSION}/g" packaging/release-notes.md > notes.md
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            # релиз уже создан вручную на сайте — просто добавляем архивы
+            gh release upload "$GITHUB_REF_NAME" artifact/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" artifact/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Сжатие PDF ${VERSION}" \
+              --notes-file notes.md
+          fi
