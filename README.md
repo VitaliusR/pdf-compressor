@@ -52,6 +52,15 @@ python3 packaging/build.py --version 1.0.0
 PyMuPDF с PyPI и компилятор Zig для запускателя `.exe`. В систему ничего не
 ставится. Готовые архивы появятся в папке `dist/`.
 
+В официальных релизах Windows-сборка дорабатывается ещё одним шагом: Tcl/Tk из
+conda-forge заменяется на Tcl/Tk из официального Python с python.org, потому что
+первый в некоторых средах Windows падает при запуске окна. Это делает
+`packaging/use_pythonorg_tk.py`; его нужно запускать на Windows Python 3.12 с python.org:
+
+```
+python packaging\use_pythonorg_tk.py dist\PDF-Compressor-1.0.0-Windows-x64.zip
+```
+
 Проверить сборку:
 
 ```bash

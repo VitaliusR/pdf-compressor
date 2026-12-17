@@ -45,7 +45,7 @@ jobs:
         run: python packaging/build.py --version "${{ steps.ver.outputs.version }}"
       - uses: actions/upload-artifact@v7
         with:
-          name: windows
+          name: windows-raw
           path: dist/*Windows-x64.zip
           compression-level: 0
       - uses: actions/upload-artifact@v7
@@ -55,7 +55,7 @@ jobs:
           compression-level: 0
 
   test-windows:
-    needs: build
+    needs: finalize-windows
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -73,69 +73,31 @@ jobs:
           & "$dir\runtime\python.exe" -E -s tests\smoke_test.py "$dir\app" --gui
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-  # Диагностика: только при ручном запуске (Actions -> Run workflow), на релиз не влияет.
-  diag-windows:
+  # Tcl/Tk из conda-forge падает в части сред Windows (в том числе на серверах GitHub),
+  # поэтому в Windows-сборку кладём Tcl/Tk из официального Python с python.org.
+  finalize-windows:
     needs: build
-    if: github.event_name == 'workflow_dispatch'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, windows-2025]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: pwsh
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v8
-        with:
-          name: windows
-          path: artifact
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Распаковка
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-raw
+          path: artifact
+      - name: Tcl/Tk из python.org
+        shell: pwsh
         run: |
           $zip = Get-ChildItem artifact -Filter *.zip | Select-Object -First 1
-          Expand-Archive $zip.FullName -DestinationPath unpacked
-          $dir = (Get-ChildItem unpacked -Directory | Select-Object -First 1).FullName
-          "BUNDLE=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: "A. Загрузка DLL по одной (наша сборка)"
-        continue-on-error: true
-        run: |
-          & "$env:BUNDLE\runtime\python.exe" -E -s tests\win_tk_diag.py "$env:BUNDLE\app"
-      - name: "B. Tk в Python с python.org"
-        continue-on-error: true
-        run: |
-          python -X faulthandler -c "import sys, tkinter; r = tkinter.Tk(); r.update(); print('Tk', r.tk.call('info', 'patchlevel'), sys.version); r.destroy()"
-          if ($LASTEXITCODE -ne 0) { Write-Host "код завершения: $LASTEXITCODE"; exit 1 }
-      - name: "C. Наша сборка, но Tcl/Tk от python.org"
-        continue-on-error: true
-        run: |
-          $org = python -c "import sys; print(sys.base_prefix)"
-          Get-ChildItem "$org\DLLs" -Filter "t*.dll" | ForEach-Object { Write-Host "python.org:" $_.Name }
-          Copy-Item -Recurse $env:BUNDLE swapC
-          $rt = "swapC\runtime"
-          Remove-Item "$rt\Library\bin\tcl86t.dll", "$rt\Library\bin\tk86t.dll"
-          Remove-Item -Recurse "$rt\Library\lib\tcl8.6", "$rt\Library\lib\tk8.6"
-          Copy-Item "$org\DLLs\_tkinter.pyd", "$org\DLLs\tcl86t.dll", "$org\DLLs\tk86t.dll" "$rt\DLLs\" -Force
-          Copy-Item -Recurse "$org\tcl" "$rt\tcl"
-          & "$rt\python.exe" -E -s tests\smoke_test.py "swapC\app" --gui-only
+          python packaging\use_pythonorg_tk.py $zip.FullName
           if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: "D. Наша сборка без своих копий UCRT"
-        continue-on-error: true
-        run: |
-          Copy-Item -Recurse $env:BUNDLE swapD
-          Get-ChildItem swapD\runtime, swapD\runtime\Library\bin -Filter "api-ms-win-*.dll" | Remove-Item
-          Remove-Item swapD\runtime\ucrtbase.dll, swapD\runtime\Library\bin\ucrtbase.dll -ErrorAction SilentlyContinue
-          & swapD\runtime\python.exe -E -s tests\smoke_test.py swapD\app --gui-only
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: "E. Наша сборка с минимальным PATH"
-        continue-on-error: true
-        run: |
-          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          & "$env:BUNDLE\runtime\python.exe" -E -s tests\smoke_test.py "$env:BUNDLE\app" --gui-only
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: artifact/*Windows-x64.zip
+          compression-level: 0
 
   test-linux:
     needs: build
@@ -175,7 +137,7 @@ jobs:
 
   release:
     if: github.ref_type == 'tag'
-    needs: [build, test-windows, test-linux]
+    needs: [build, finalize-windows, test-windows, test-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -183,8 +145,12 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8
         with:
+          name: windows
           path: artifact
-          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+          path: artifact
       - name: Публикация релиза
         shell: bash
         env:
